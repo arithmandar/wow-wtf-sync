@@ -3,6 +3,12 @@
 Notable changes to this project are recorded here. Versions follow Semantic
 Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Automatically publish GitHub Releases from pushed tags using changelog notes.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added
