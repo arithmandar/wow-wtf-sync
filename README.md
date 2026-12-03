@@ -63,3 +63,7 @@ reported.
 
 The tests are not needed to run the app. To run them from the project folder,
 use `python -m unittest -v` (on macOS, `python3 -m unittest -v`).
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
