@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Back up selected World of Warcraft addon settings to a local OneDrive folder."""
+"""Back up selected World of Warcraft addon settings to a local cloud-drive folder."""
 
+import argparse
 import json
 import os
 import platform
@@ -14,19 +15,67 @@ from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".wow-wtf-sync.json"
 DEFAULT_CLIENTS = ["_retail_", "_classic_", "_classic_era_", "_forever_"]
+CLOUD_SERVICES = ("OneDrive", "Dropbox", "Google Drive", "Custom")
+__version__ = "0.1.0"
+
+
+def default_backup_path(service, system=None):
+    system = system or platform.system()
+    home = Path.home()
+    if system == "Windows":
+        roots = {
+            "OneDrive": home / "OneDrive",
+            "Dropbox": home / "Dropbox",
+            "Google Drive": home / "Google Drive" / "My Drive",
+        }
+    elif system == "Darwin":
+        cloud_storage = home / "Library" / "CloudStorage"
+        roots = {
+            "OneDrive": cloud_storage / "OneDrive-Personal",
+            "Dropbox": cloud_storage / "Dropbox",
+            "Google Drive": cloud_storage / "GoogleDrive",
+        }
+        if service == "Google Drive":
+            matches = sorted(cloud_storage.glob("GoogleDrive-*"), key=lambda path: path.name.casefold())
+            if matches:
+                roots["Google Drive"] = matches[0] / "My Drive"
+    else:
+        raise RuntimeError("Only Windows and macOS are supported.")
+    if service == "Custom":
+        return None
+    try:
+        return str(roots[service] / "WoW-WTF")
+    except KeyError:
+        raise ValueError(f"Unknown cloud drive: {service}") from None
 
 
 def defaults():
     system = platform.system()
     if system == "Windows":
         game = r"C:\Games\World of Warcraft"
-        backup = str(Path.home() / "OneDrive" / "WoW-WTF")
     elif system == "Darwin":
         game = "/Applications/World of Warcraft"
-        backup = str(Path.home() / "Library" / "CloudStorage" / "OneDrive-Personal" / "WoW-WTF")
     else:
         raise RuntimeError("Only Windows and macOS are supported.")
-    return {"game": game, "backup": backup, "clients": ["_retail_"], "addons": []}
+    return {
+        "game": game,
+        "cloud_service": "OneDrive",
+        "backup": default_backup_path("OneDrive", system),
+        "clients": ["_retail_"],
+        "addons": [],
+    }
+
+
+def prepare_backup_folder(backup):
+    path = Path(backup).expanduser()
+    if path.is_dir():
+        return "exists"
+    if path.exists():
+        raise ValueError(f"Backup path exists but is not a folder: {path}")
+    if not path.parent.is_dir():
+        return "parent_missing"
+    path.mkdir()
+    return "created"
 
 
 def load_config():
@@ -41,6 +90,10 @@ def load_config():
                 if not isinstance(data[key], str):
                     raise ValueError(f"Configuration field {key} must be a string.")
                 config[key] = data[key]
+        if "cloud_service" in data:
+            if not isinstance(data["cloud_service"], str) or data["cloud_service"] not in CLOUD_SERVICES:
+                raise ValueError(f"Configuration field cloud_service must be one of: {', '.join(CLOUD_SERVICES)}.")
+            config["cloud_service"] = data["cloud_service"]
         for key in ("clients", "addons"):
             if key in data:
                 if not isinstance(data[key], list) or not all(isinstance(item, str) for item in data[key]):
@@ -62,7 +115,7 @@ def valid_client(name):
 
 def roots(game, backup, require_both=True):
     if not game.strip() or not backup.strip():
-        raise ValueError("Enter both the game and OneDrive backup folders.")
+        raise ValueError("Enter both the game and cloud-drive backup folders.")
     game_path = Path(game).expanduser().resolve()
     backup_path = Path(backup).expanduser().resolve()
     if game_path == backup_path or game_path in backup_path.parents or backup_path in game_path.parents:
@@ -190,35 +243,49 @@ class App:
         self.config = config
         self.events = queue.Queue()
         self.busy = False
-        window.title("WoW WTF Backup")
-        window.geometry("760x600")
+        window.title(f"WoW WTF Backup v{__version__}")
+        window.geometry("760x640")
         window.protocol("WM_DELETE_WINDOW", self.close)
+        window.bind("<Escape>", lambda _event: self.close())
         frame = ttk.Frame(window, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
         self.game = tk.StringVar(value=config["game"])
+        self.cloud_service = tk.StringVar(value=config["cloud_service"])
         self.backup = tk.StringVar(value=config["backup"])
-        for row, (label, variable) in enumerate((("WoW game folder", self.game), ("OneDrive backup folder", self.backup))):
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=4)
-            ttk.Entry(frame, textvariable=variable).grid(row=row, column=1, sticky="ew", padx=8)
-            ttk.Button(frame, text="Browse...", command=lambda v=variable: self.browse(v)).grid(row=row, column=2)
-        ttk.Label(frame, text="Game clients (click to toggle):").grid(row=2, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        ttk.Label(frame, text="WoW game folder").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Entry(frame, textvariable=self.game).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Button(frame, text="Browse...", command=lambda: self.browse(self.game)).grid(row=0, column=2)
+        ttk.Label(frame, text="Cloud drive").grid(row=1, column=0, sticky="w", pady=4)
+        services = ttk.Combobox(frame, textvariable=self.cloud_service, values=CLOUD_SERVICES, state="readonly")
+        services.grid(row=1, column=1, sticky="w", padx=8)
+        services.bind("<<ComboboxSelected>>", self.cloud_service_changed)
+        ttk.Label(frame, text="Cloud drive backup folder").grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Entry(frame, textvariable=self.backup).grid(row=2, column=1, sticky="ew", padx=8)
+        ttk.Button(frame, text="Browse...", command=lambda: self.browse(self.backup)).grid(row=2, column=2)
+        self.backup_status = tk.StringVar()
+        self.backup.trace_add("write", lambda *_args: self.update_backup_status())
+        ttk.Label(frame, textvariable=self.backup_status, wraplength=720).grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ttk.Label(frame, text="Game clients (click to toggle):").grid(row=4, column=0, columnspan=3, sticky="w", pady=(12, 0))
         self.clients = tk.Listbox(frame, selectmode="multiple", exportselection=False, height=5)
-        self.clients.grid(row=3, column=0, columnspan=3, sticky="ew")
-        ttk.Button(frame, text="Scan addons...", command=self.start_scan).grid(row=4, column=0, sticky="w", pady=(12, 4))
-        ttk.Label(frame, text="Selected addons:").grid(row=5, column=0, columnspan=3, sticky="w")
+        self.clients.grid(row=5, column=0, columnspan=3, sticky="ew")
+        ttk.Button(frame, text="Scan addons...", command=self.start_scan).grid(row=6, column=0, sticky="w", pady=(12, 4))
+        ttk.Label(frame, text="Selected addons:").grid(row=7, column=0, columnspan=3, sticky="w")
         self.addons = tk.Listbox(frame, exportselection=False, height=8)
-        self.addons.grid(row=6, column=0, columnspan=3, sticky="nsew")
-        frame.rowconfigure(6, weight=1)
+        self.addons.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        frame.rowconfigure(8, weight=1)
         actions = ttk.Frame(frame)
-        actions.grid(row=7, column=0, columnspan=3, sticky="w", pady=10)
+        actions.grid(row=9, column=0, columnspan=3, sticky="w", pady=10)
         ttk.Button(actions, text="Save settings", command=self.save).pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Backup to OneDrive", command=lambda: self.start_copy(False)).pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Restore from OneDrive", command=lambda: self.start_copy(True)).pack(side="left")
+        ttk.Button(actions, text="Backup to cloud drive", command=lambda: self.start_copy(False)).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Restore from cloud drive", command=lambda: self.start_copy(True)).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Exit", command=self.close).pack(side="left")
         self.status = tk.StringVar(value="Close WoW before backing up or restoring.")
-        ttk.Label(frame, textvariable=self.status, wraplength=720).grid(row=8, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, textvariable=self.status, wraplength=720).grid(row=10, column=0, columnspan=3, sticky="w")
         self.update_clients(sorted(set(DEFAULT_CLIENTS + config["clients"]), key=str.casefold), config["clients"])
         self.update_addons()
+        self.update_backup_status(create=True)
         window.after(100, self.poll)
 
     def close(self):
@@ -231,6 +298,44 @@ class App:
         path = filedialog.askdirectory(initialdir=variable.get() or str(Path.home()))
         if path:
             variable.set(path)
+
+    def cloud_service_changed(self, _event=None):
+        path = default_backup_path(self.cloud_service.get())
+        if path is not None:
+            self.backup.set(path)
+        self.update_backup_status(create=True)
+
+    def update_backup_status(self, create=False):
+        path_text = self.backup.get().strip()
+        if not path_text:
+            self.backup_status.set("Enter a cloud drive backup folder.")
+            return
+        path = Path(path_text).expanduser()
+        try:
+            if create:
+                roots(self.game.get().strip(), path_text, require_both=False)
+                result = prepare_backup_folder(path)
+            elif path.is_dir():
+                result = "exists"
+            elif path.exists():
+                result = "not_directory"
+            elif not path.parent.is_dir():
+                result = "parent_missing"
+            else:
+                result = "missing"
+        except (OSError, ValueError) as error:
+            self.backup_status.set(f"Could not prepare backup folder: {error}")
+            return
+        if result == "exists":
+            self.backup_status.set("Backup folder exists.")
+        elif result == "created":
+            self.backup_status.set(f"Created backup folder: {path}")
+        elif result == "not_directory":
+            self.backup_status.set(f"Path exists but is not a folder: {path}")
+        elif result == "parent_missing":
+            self.backup_status.set(f"Cloud drive folder not found: {path.parent}")
+        else:
+            self.backup_status.set(f"Backup folder does not exist: {path}")
 
     def update_clients(self, names, selected):
         self.clients.delete(0, tk.END)
@@ -247,6 +352,7 @@ class App:
     def values(self):
         return {
             "game": self.game.get().strip(),
+            "cloud_service": self.cloud_service.get(),
             "backup": self.backup.get().strip(),
             "clients": [self.clients.get(i) for i in self.clients.curselection()],
             "addons": self.config["addons"][:],
@@ -255,6 +361,7 @@ class App:
     def save(self):
         try:
             config = self.values()
+            self.update_backup_status(create=True)
             roots(config["game"], config["backup"], require_both=False)
             save_config(config)
             self.config = config
@@ -344,6 +451,8 @@ class App:
         config = self.values()
 
         def work():
+            roots(config["game"], config["backup"], require_both=False)
+            prepare_backup_folder(config["backup"])
             game, backup = roots(config["game"], config["backup"])
             source, destination = (backup, game) if restore else (game, backup)
             plan, missing = make_plan(source, destination, config["clients"], config["addons"])
@@ -351,7 +460,7 @@ class App:
         self.run_worker("Preparing file list...", work)
 
     def confirm_plan(self, plan, missing, restore):
-        direction = "restore from OneDrive" if restore else "back up to OneDrive"
+        direction = "restore from the cloud drive" if restore else "back up to the cloud drive"
         warning = ""
         if missing:
             warning = "\nNo source Account folder for: " + ", ".join(missing) + "."
@@ -365,7 +474,11 @@ class App:
             self.run_worker("Copying files...", lambda: ("copy", *copy_plan(plan)))
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Back up selected World of Warcraft addon settings.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.parse_args(argv)
+
     global tk, filedialog, messagebox, ttk
     try:
         import tkinter as tk

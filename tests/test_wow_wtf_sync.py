@@ -1,6 +1,7 @@
 import tempfile
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -90,17 +91,47 @@ class SyncTests(unittest.TestCase):
 
     def test_config_persists_paths_clients_and_addons(self):
         config_path = self.root / "settings.json"
-        config = {"game": str(self.game), "backup": str(self.backup),
+        config = {"game": str(self.game), "cloud_service": "Dropbox", "backup": str(self.backup),
                   "clients": ["_forever_"], "addons": ["Addon.lua"]}
         with mock.patch.object(sync, "CONFIG_PATH", config_path), mock.patch.object(sync.platform, "system", return_value="Darwin"):
             sync.save_config(config)
             self.assertEqual(sync.load_config(), config)
+            legacy_config = {key: value for key, value in config.items() if key != "cloud_service"}
+            sync.save_config(legacy_config)
+            loaded = sync.load_config()
+            self.assertEqual(loaded["backup"], config["backup"])
+            self.assertEqual(loaded["cloud_service"], "OneDrive")
+
+    def test_cloud_drive_defaults_and_backup_folder_creation(self):
+        with mock.patch.object(sync.Path, "home", return_value=self.root):
+            self.assertEqual(
+                sync.default_backup_path("Dropbox", "Windows"),
+                str(self.root / "Dropbox" / "WoW-WTF"),
+            )
+        cloud_root = self.root / "Dropbox"
+        cloud_root.mkdir()
+        backup = cloud_root / "WoW-WTF"
+        self.assertEqual(sync.prepare_backup_folder(backup), "created")
+        self.assertTrue(backup.is_dir())
+        self.assertEqual(sync.prepare_backup_folder(backup), "exists")
+        self.assertEqual(sync.prepare_backup_folder(self.root / "missing" / "WoW-WTF"), "parent_missing")
+        existing_file = self.root / "not-a-folder"
+        existing_file.write_text("data", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not a folder"):
+            sync.prepare_backup_folder(existing_file)
 
     def test_platform_defaults(self):
         with mock.patch.object(sync.platform, "system", return_value="Windows"):
             self.assertEqual(sync.defaults()["game"], r"C:\Games\World of Warcraft")
         with mock.patch.object(sync.platform, "system", return_value="Darwin"):
             self.assertEqual(sync.defaults()["game"], "/Applications/World of Warcraft")
+
+    def test_version_option_prints_version_without_starting_gui(self):
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as exit_info:
+            sync.main(["--version"])
+        self.assertEqual(exit_info.exception.code, 0)
+        self.assertIn(sync.__version__, output.getvalue())
 
 
 if __name__ == "__main__":
