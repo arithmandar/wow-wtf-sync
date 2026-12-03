@@ -28,6 +28,8 @@ custom local sync folders; it does not connect to cloud services directly.
 Settings are stored separately on each computer in `~/.wow-wtf-sync.json`.
 Repeat setup and selection on the other computer; select the same synced
 `WoW-WTF` folder and make sure its contents are available locally.
+Choose **Dark** or **Light** in the Theme dropdown; the change applies
+immediately. Click **Save settings** to remember it on that computer.
 
 ## Everyday use
 
@@ -40,9 +42,9 @@ Repeat setup and selection on the other computer; select the same synced
 
 ## Versioning and revision history
 
-The app uses Semantic Versioning. Its version appears in the window title and
-can be printed with `python wow_wtf_sync.py --version` (on macOS, use
-`python3`). When preparing a release, update `__version__` in
+The current version is **1.1.0**. The app uses Semantic Versioning. Its version
+appears in the window title; run `python wow_wtf_sync.py --version` to print it
+(on macOS, use `python3`). When preparing a release, update `__version__` in
 `wow_wtf_sync.py` and add a dated entry to [CHANGELOG.md](CHANGELOG.md).
 
 The app copies all selected filenames in `SavedVariables` folders under

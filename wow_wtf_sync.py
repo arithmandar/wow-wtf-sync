@@ -16,7 +16,66 @@ from pathlib import Path
 CONFIG_PATH = Path.home() / ".wow-wtf-sync.json"
 DEFAULT_CLIENTS = ["_retail_", "_classic_", "_classic_era_", "_forever_"]
 CLOUD_SERVICES = ("OneDrive", "Dropbox", "Google Drive", "Custom")
-__version__ = "0.1.0"
+__version__ = "1.1.0"
+
+THEMES = {
+    "Dark": {
+        "background": "#211b17", "field": "#151310", "text": "#f3e5c4",
+        "accent": "#e5bd68", "selection": "#6b4c23", "selected_text": "#ffffff",
+        "border": "#725933", "button": "#493824", "button_border": "#9c7a3a",
+        "button_dark": "#392b1d", "button_active": "#5a4428",
+        "active_text": "#ffffff", "disabled_text": "#a09277",
+    },
+    "Light": {
+        "background": "#f5eddb", "field": "#fffaf0", "text": "#302419",
+        "accent": "#79531c", "selection": "#765121", "selected_text": "#ffffff",
+        "border": "#a88858", "button": "#e5d3b1", "button_border": "#9b7941",
+        "button_dark": "#b69a70", "button_active": "#d2b88a",
+        "active_text": "#302419", "disabled_text": "#796f61",
+    },
+}
+
+
+def listbox_style(theme):
+    return {
+        "background": theme["field"], "foreground": theme["text"],
+        "selectbackground": theme["selection"], "selectforeground": theme["selected_text"],
+        "highlightbackground": theme["border"], "highlightcolor": theme["accent"],
+        "highlightthickness": 1, "borderwidth": 0, "selectborderwidth": 0,
+    }
+
+
+def configure_theme(window, name):
+    theme = THEMES[name]
+    style = ttk.Style(window)
+    style.theme_use("clam")
+    style.configure(".", background=theme["background"], foreground=theme["text"])
+    style.configure("TFrame", background=theme["background"])
+    style.configure("TLabel", background=theme["background"], foreground=theme["text"])
+    style.configure("TButton", background=theme["button"], foreground=theme["text"],
+                    bordercolor=theme["button_border"], lightcolor=theme["button_border"],
+                    darkcolor=theme["button_dark"], padding=(8, 5))
+    style.map("TButton", background=[("pressed", theme["selection"]), ("active", theme["button_active"])],
+              foreground=[("disabled", theme["disabled_text"]), ("pressed", theme["selected_text"]),
+                          ("active", theme["active_text"])])
+    style.configure("TEntry", fieldbackground=theme["field"], foreground=theme["text"],
+                    insertcolor=theme["text"], bordercolor=theme["border"])
+    style.configure("TCombobox", fieldbackground=theme["field"], foreground=theme["text"],
+                    background=theme["button"], arrowcolor=theme["accent"], bordercolor=theme["border"])
+    style.map("TCombobox", fieldbackground=[("readonly", theme["field"])],
+              foreground=[("readonly", theme["text"])], selectbackground=[("readonly", theme["field"])],
+              selectforeground=[("readonly", theme["text"])])
+    style.configure("Vertical.TScrollbar", background=theme["button"], troughcolor=theme["field"],
+                    arrowcolor=theme["accent"], bordercolor=theme["border"])
+    window.configure(background=theme["background"])
+
+
+def configure_combobox_popup(combobox, name):
+    theme = THEMES[name]
+    popup = combobox.tk.call("ttk::combobox::PopdownWindow", combobox)
+    combobox.tk.call(f"{popup}.f.l", "configure",
+                     "-background", theme["field"], "-foreground", theme["text"],
+                     "-selectbackground", theme["selection"], "-selectforeground", theme["selected_text"])
 
 
 def default_backup_path(service, system=None):
@@ -60,6 +119,7 @@ def defaults():
     return {
         "game": game,
         "cloud_service": "OneDrive",
+        "theme": "Dark",
         "backup": default_backup_path("OneDrive", system),
         "clients": ["_retail_"],
         "addons": [],
@@ -94,6 +154,10 @@ def load_config():
             if not isinstance(data["cloud_service"], str) or data["cloud_service"] not in CLOUD_SERVICES:
                 raise ValueError(f"Configuration field cloud_service must be one of: {', '.join(CLOUD_SERVICES)}.")
             config["cloud_service"] = data["cloud_service"]
+        if "theme" in data:
+            if not isinstance(data["theme"], str) or data["theme"] not in THEMES:
+                raise ValueError(f"Configuration field theme must be one of: {', '.join(THEMES)}.")
+            config["theme"] = data["theme"]
         for key in ("clients", "addons"):
             if key in data:
                 if not isinstance(data[key], list) or not all(isinstance(item, str) for item in data[key]):
@@ -243,6 +307,7 @@ class App:
         self.config = config
         self.events = queue.Queue()
         self.busy = False
+        configure_theme(window, config["theme"])
         window.title(f"WoW WTF Backup v{__version__}")
         window.geometry("760x640")
         window.protocol("WM_DELETE_WINDOW", self.close)
@@ -252,6 +317,7 @@ class App:
         frame.columnconfigure(1, weight=1)
         self.game = tk.StringVar(value=config["game"])
         self.cloud_service = tk.StringVar(value=config["cloud_service"])
+        self.theme = tk.StringVar(value=config["theme"])
         self.backup = tk.StringVar(value=config["backup"])
         ttk.Label(frame, text="WoW game folder").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(frame, textvariable=self.game).grid(row=0, column=1, sticky="ew", padx=8)
@@ -260,6 +326,15 @@ class App:
         services = ttk.Combobox(frame, textvariable=self.cloud_service, values=CLOUD_SERVICES, state="readonly")
         services.grid(row=1, column=1, sticky="w", padx=8)
         services.bind("<<ComboboxSelected>>", self.cloud_service_changed)
+        services.configure(postcommand=lambda: configure_combobox_popup(services, self.theme.get()))
+        theme_frame = ttk.Frame(frame)
+        theme_frame.grid(row=1, column=2, sticky="e")
+        ttk.Label(theme_frame, text="Theme:").pack(side="left", padx=(0, 4))
+        theme_selector = ttk.Combobox(theme_frame, textvariable=self.theme, values=tuple(THEMES),
+                                     state="readonly", width=6)
+        theme_selector.pack(side="left")
+        theme_selector.bind("<<ComboboxSelected>>", self.theme_changed)
+        theme_selector.configure(postcommand=lambda: configure_combobox_popup(theme_selector, self.theme.get()))
         ttk.Label(frame, text="Cloud drive backup folder").grid(row=2, column=0, sticky="w", pady=4)
         ttk.Entry(frame, textvariable=self.backup).grid(row=2, column=1, sticky="ew", padx=8)
         ttk.Button(frame, text="Browse...", command=lambda: self.browse(self.backup)).grid(row=2, column=2)
@@ -268,11 +343,12 @@ class App:
         ttk.Label(frame, textvariable=self.backup_status, wraplength=720).grid(
             row=3, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Label(frame, text="Game clients (click to toggle):").grid(row=4, column=0, columnspan=3, sticky="w", pady=(12, 0))
-        self.clients = tk.Listbox(frame, selectmode="multiple", exportselection=False, height=5)
+        self.clients = tk.Listbox(frame, selectmode="multiple", exportselection=False, height=5,
+                                  **listbox_style(THEMES[self.theme.get()]))
         self.clients.grid(row=5, column=0, columnspan=3, sticky="ew")
         ttk.Button(frame, text="Scan addons...", command=self.start_scan).grid(row=6, column=0, sticky="w", pady=(12, 4))
         ttk.Label(frame, text="Selected addons:").grid(row=7, column=0, columnspan=3, sticky="w")
-        self.addons = tk.Listbox(frame, exportselection=False, height=8)
+        self.addons = tk.Listbox(frame, exportselection=False, height=8, **listbox_style(THEMES[self.theme.get()]))
         self.addons.grid(row=8, column=0, columnspan=3, sticky="nsew")
         frame.rowconfigure(8, weight=1)
         actions = ttk.Frame(frame)
@@ -304,6 +380,12 @@ class App:
         if path is not None:
             self.backup.set(path)
         self.update_backup_status(create=True)
+
+    def theme_changed(self, _event=None):
+        theme = THEMES[self.theme.get()]
+        configure_theme(self.window, self.theme.get())
+        self.clients.configure(**listbox_style(theme))
+        self.addons.configure(**listbox_style(theme))
 
     def update_backup_status(self, create=False):
         path_text = self.backup.get().strip()
@@ -353,6 +435,7 @@ class App:
         return {
             "game": self.game.get().strip(),
             "cloud_service": self.cloud_service.get(),
+            "theme": self.theme.get(),
             "backup": self.backup.get().strip(),
             "clients": [self.clients.get(i) for i in self.clients.curselection()],
             "addons": self.config["addons"][:],
@@ -418,6 +501,7 @@ class App:
     def show_scan(self, clients, addons, selected_clients):
         self.update_clients(clients, selected_clients)
         dialog = tk.Toplevel(self.window)
+        dialog.configure(background=THEMES[self.theme.get()]["background"])
         dialog.title("Choose addons")
         dialog.geometry("550x500")
         dialog.transient(self.window)
@@ -426,7 +510,8 @@ class App:
                   wraplength=520).pack(anchor="w", padx=10, pady=10)
         container = ttk.Frame(dialog)
         container.pack(fill="both", expand=True, padx=10)
-        listing = tk.Listbox(container, selectmode="multiple", exportselection=False)
+        listing = tk.Listbox(container, selectmode="multiple", exportselection=False,
+                             **listbox_style(THEMES[self.theme.get()]))
         scrollbar = ttk.Scrollbar(container, orient="vertical", command=listing.yview)
         listing.configure(yscrollcommand=scrollbar.set)
         listing.pack(side="left", fill="both", expand=True)

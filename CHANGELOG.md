@@ -3,13 +3,18 @@
 Notable changes to this project are recorded here. Versions follow Semantic
 Versioning.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-03
 
 ### Added
 
 - Cloud-drive presets for OneDrive, Dropbox, Google Drive, and custom paths.
 - Backup-folder existence checks and automatic creation of `WoW-WTF` when the
   selected cloud-drive folder is available.
+- A light theme and a theme selector; save settings to retain the choice.
+
+### Changed
+
+- Updated the GUI with a dark, gold-accented fantasy-inspired theme.
 
 ## [0.1.0] - 2026-12-03
 

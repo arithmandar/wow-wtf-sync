@@ -91,16 +91,21 @@ class SyncTests(unittest.TestCase):
 
     def test_config_persists_paths_clients_and_addons(self):
         config_path = self.root / "settings.json"
-        config = {"game": str(self.game), "cloud_service": "Dropbox", "backup": str(self.backup),
+        config = {"game": str(self.game), "cloud_service": "Dropbox", "theme": "Light", "backup": str(self.backup),
                   "clients": ["_forever_"], "addons": ["Addon.lua"]}
         with mock.patch.object(sync, "CONFIG_PATH", config_path), mock.patch.object(sync.platform, "system", return_value="Darwin"):
             sync.save_config(config)
             self.assertEqual(sync.load_config(), config)
-            legacy_config = {key: value for key, value in config.items() if key != "cloud_service"}
+            legacy_config = {key: value for key, value in config.items() if key not in ("cloud_service", "theme")}
             sync.save_config(legacy_config)
             loaded = sync.load_config()
             self.assertEqual(loaded["backup"], config["backup"])
             self.assertEqual(loaded["cloud_service"], "OneDrive")
+            self.assertEqual(loaded["theme"], "Dark")
+            legacy_config["theme"] = "Unknown"
+            sync.save_config(legacy_config)
+            with self.assertRaisesRegex(ValueError, "theme"):
+                sync.load_config()
 
     def test_cloud_drive_defaults_and_backup_folder_creation(self):
         with mock.patch.object(sync.Path, "home", return_value=self.root):
@@ -125,6 +130,40 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(sync.defaults()["game"], r"C:\Games\World of Warcraft")
         with mock.patch.object(sync.platform, "system", return_value="Darwin"):
             self.assertEqual(sync.defaults()["game"], "/Applications/World of Warcraft")
+
+    def test_theme_switch_updates_widgets_and_addon_dialog(self):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog, messagebox, ttk
+        except ImportError:
+            self.skipTest("Tkinter is not installed")
+        try:
+            window = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk is unavailable: {error}")
+        self.addCleanup(window.destroy)
+        window.withdraw()
+        config = {"game": str(self.game), "backup": str(self.backup), "cloud_service": "OneDrive",
+                  "theme": "Dark", "clients": ["_retail_"], "addons": []}
+        with mock.patch.multiple(sync, tk=tk, ttk=ttk, filedialog=filedialog, messagebox=messagebox, create=True):
+            app = sync.App(window, config)
+            dark_background = app.clients.cget("background")
+            app.theme.set("Light")
+            app.theme_changed()
+            self.assertNotEqual(app.clients.cget("background"), dark_background)
+            self.assertEqual(app.clients.cget("background"), app.addons.cget("background"))
+            self.assertEqual(app.values()["clients"], ["_retail_"])
+            self.assertEqual(app.values()["theme"], "Light")
+            app.show_scan(["_retail_"], ["Addon.lua"], ["_retail_"])
+            dialog = next(child for child in window.winfo_children() if isinstance(child, tk.Toplevel))
+            self.assertEqual(dialog.cget("background"), window.cget("background"))
+            listing = next(child for container in dialog.winfo_children()
+                           for child in container.winfo_children() if isinstance(child, tk.Listbox))
+            self.assertEqual(listing.cget("background"), app.clients.cget("background"))
+            dialog.destroy()
+            app.theme.set("Dark")
+            app.theme_changed()
+            self.assertEqual(app.clients.cget("background"), dark_background)
 
     def test_version_option_prints_version_without_starting_gui(self):
         output = StringIO()
