@@ -46,6 +46,13 @@ The current version is **1.1.0**. The app uses Semantic Versioning. Its version
 appears in the window title; run `python wow_wtf_sync.py --version` to print it
 (on macOS, use `python3`). When preparing a release, update `__version__` in
 `wow_wtf_sync.py` and add a dated entry to [CHANGELOG.md](CHANGELOG.md).
+After merging those changes, push a tag such as `v1.1.0` pointing to the release
+commit that includes the release workflow. GitHub Actions creates a GitHub
+Release using the matching changelog entry from that tag. The workflow fails if
+the entry is missing or empty; tags with a semantic-version prerelease suffix
+create prereleases. Existing tags do not trigger the workflow retroactively.
+Push tags using Git credentials: tags pushed by a workflow using `GITHUB_TOKEN`
+do not trigger another workflow.
 
 The app copies all selected filenames in `SavedVariables` folders under
 `WTF/Account`, for each selected client and account, preserving their paths.
